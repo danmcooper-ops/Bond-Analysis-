@@ -56,13 +56,12 @@ Success: exit 0 and `output/bond_analysis_RUN_DATE.html` exists (~2–3 MB). The
 ```
 PYTHON="$HOME/Projects/bond-analysis-model/.venv/bin/python"; cd "$HOME/Projects/bond-analysis-model"; "$PYTHON" scripts/publish.py --run-date RUN_DATE
 ```
-- Exit 0: pushed. Exit 3: the published report was already identical — nothing pushed, skip the deploy verification and say so. Any other non-zero: publish failed; report it clearly (today's parquet and HTML still exist locally and the publish can be retried without re-running the analysis).
-
-After an exit-0 publish, verify the deploy actually ran (the push trigger has silently not fired before):
-```
-cd "$HOME/Projects/bond-analysis-model"; gh run list --workflow=deploy-pages.yml --limit 1
-```
-Confirm the newest run is NEW (started within the last few minutes) and succeeded. If no new run appeared, trigger one with `cd "$HOME/Projects/bond-analysis-model"; gh workflow run deploy-pages.yml --ref pages-live` and check again.
+`publish.py` pushes, then itself waits for the Pages run of the exact commit it pushed, watches it, and re-runs it (up to twice) if it fails. This can take up to ~8 minutes, so give this Bash call a 600000 ms timeout (the timeout is not part of the command; do not change the command itself). Do NOT run `gh run list`, `gh workflow run` or any other deploy check yourself: a manual dispatch while the push's run is starting cancels that run (2026-12-01).
+- Exit 0: pushed and deployed (or superseded by a newer publish). Note the run id it prints.
+- Exit 3: the published report was already identical — nothing pushed, no deploy; say so.
+- Exit 4: pushed, but the Pages deploy failed on every attempt. Report it prominently with the run id; the site still shows the previous report.
+- Exit 5: pushed, but the deploy could not be confirmed (`gh` unavailable, no run appeared, or it was still running). Report it with the printed detail.
+- Any other non-zero: the publish itself failed; report it clearly (today's parquet and HTML still exist locally and the publish can be retried without re-running the analysis).
 
 ## Step 4 — Rating health (report-only)
 ```
@@ -86,7 +85,7 @@ Rebuilds `output/history/` (monthly N-PORT marks, daily FedInvest Treasury price
 - `output/results_RUN_DATE.parquet` and `run_meta_RUN_DATE.json` exist (the accumulating snapshot corpus — the long-term point of the daily run)
 - `output/bond_analysis_RUN_DATE.html` was rendered
 - `output/history/` was rebuilt, or Step 6's failure is reported
-- The Pages deploy ran with a NEW run id and succeeded, or its failure (or "unchanged") is clearly reported
+- `publish.py` exited 0 (deployed), or its exit 3/4/5 outcome is clearly reported
 - The run summary includes: curve date used, instrument count, rating mix per asset class, all ALERT lines from Steps 0/4/5, the Step 6 history summary lines, any FRED-key or equity-snapshot warnings
 
 ## Notes
