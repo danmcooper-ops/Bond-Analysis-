@@ -149,6 +149,7 @@ python scripts/build_universe.py --month 2026-06
 python scripts/analyze_bonds.py --as-of 2026-08-06     # daily, 5-15 min
 python scripts/report_html.py                          # render the HTML page + bond_report_<date>.json
 python scripts/publish.py                              # amend + force-push pages-live
+python scripts/email_summary.py --run-date 2026-08-06  # mail the summary; --preview out.html sends nothing
 ```
 
 `report_html.py` also writes `output/bond_report_<date>.json`: the page's
@@ -204,7 +205,8 @@ opens one (they are baked into `universe_<quarter>.parquet` at build time).
 1. Target: clone to the same path, then `scheduling/setup_mini.sh`. It builds
    the venv, runs the tests, checks `gh`, `.env`, data and power settings, and
    prints what is left. Re-run it until it exits 0.
-2. Target: `scripts/set_fred_key.sh`, plus `SEC_USER_AGENT=` in `.env`.
+2. Target: `scripts/set_fred_key.sh`, plus `SEC_USER_AGENT=`, `SMTP_USER=`
+   and `SMTP_APP_PASSWORD=` in `.env`.
 3. Old machine: pause the task in the app and remove
    `~/.claude/scheduled-tasks/daily-bond-analysis` (two publishers have
    happened before), then `ssh-copy-id <target>` once and
@@ -216,6 +218,15 @@ opens one (they are baked into `universe_<quarter>.parquet` at build time).
 When `daily_checks.py gaps` reports a missed run, grep
 `~/Library/Logs/Claude/main.log` for `daily-bond-analysis` around 07:00 of that
 day before suspecting the pipeline.
+
+## Summary email
+
+Step 7 of the daily task runs `scripts/email_summary.py`, which mails an HTML
+summary built only from files the run wrote. No `run_meta` for the date means a
+FAILED email, never an older run's numbers. `publish.py` leaves its outcome in
+`output/publish_status_<date>.json` for it. Settings are `SMTP_USER`,
+`SMTP_APP_PASSWORD` and optional `EMAIL_TO` in `.env`; the names and the iCloud
+default match the stock model's email, but the code is separate.
 
 ## Snapshot versions
 
