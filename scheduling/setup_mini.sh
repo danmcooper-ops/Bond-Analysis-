@@ -47,7 +47,7 @@ fi
 echo "== .env (names only)"
 env_file="$repo/.env"
 if [ -f "$env_file" ]; then
-    for key in FRED_API_KEY SEC_USER_AGENT; do
+    for key in FRED_API_KEY SEC_USER_AGENT SMTP_USER SMTP_APP_PASSWORD; do
         # Length, not presence: the key has been wiped to an empty value before.
         len=$(grep -E "^$key=" "$env_file" | head -1 | cut -d= -f2- | tr -d '"'"'" | wc -c)
         [ "$len" -gt 8 ] && ok "$key set" || bad "$key missing or empty"

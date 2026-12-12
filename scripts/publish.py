@@ -209,6 +209,16 @@ def git(*args, cwd=REPO_ROOT, check=True, quiet=False):
     return result
 
 
+def status_path(stamp):
+    return os.path.join(OUTPUT_DIR, f'publish_status_{stamp}.json')
+
+
+def record_status(stamp, outcome, detail='', sha=None):
+    """Leave the outcome for email_summary.py, which runs after this exits."""
+    with open(status_path(stamp), 'w', encoding='utf-8') as fh:
+        json.dump({'outcome': outcome, 'detail': detail, 'sha': sha}, fh)
+
+
 def newest_report():
     candidates = sorted(glob.glob(os.path.join(OUTPUT_DIR,
                                                'bond_analysis_*.html')))
@@ -348,6 +358,10 @@ def main():
         log.warning('Publishing the %s report, which is not today\'s (%s)',
                     stamp, date.today().isoformat())
 
+    # A publish that dies part-way must not leave an earlier attempt's outcome.
+    if not args.dry_run and os.path.exists(status_path(stamp)):
+        os.remove(status_path(stamp))
+
     ensure_worktree()
     try:
         stage_workflow()
@@ -360,16 +374,22 @@ def main():
         if not args.keep_worktree:
             git('worktree', 'remove', '--force', WORKTREE, check=False)
 
+    if args.dry_run:
+        return 0 if published else EXIT_UNCHANGED
     if not published:
+        record_status(stamp, 'unchanged', 'the site already had this report')
         return EXIT_UNCHANGED
     if not sha:
+        record_status(stamp, UNVERIFIED, 'no git remote; committed locally only')
         return 0
     if args.no_verify_deploy:
+        record_status(stamp, UNVERIFIED, 'pushed; deploy check was skipped', sha)
         print(f'\n  Published {stamp} ({sha[:7]}); deploy not verified.')
         print(f'  Check the run: gh run list --workflow={WORKFLOW}\n')
         return 0
 
     outcome, detail = verify_deploy(sha)
+    record_status(stamp, outcome, detail, sha)
     if outcome in (DEPLOYED, SUPERSEDED):
         print(f'\n  Published {stamp} ({sha[:7]}). Pages {outcome}: {detail}\n')
         return 0

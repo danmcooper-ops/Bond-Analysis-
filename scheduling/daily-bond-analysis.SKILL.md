@@ -3,10 +3,10 @@ name: daily-bond-analysis
 description: Run the full bond analysis pipeline and publish the updated report to GitHub Pages
 ---
 
-You are running the daily bond analysis routine. Execute the steps in order. Stop and report an error if a step marked BLOCKING fails.
+You are running the daily bond analysis routine. Execute the steps in order. If a step marked BLOCKING fails, stop, run only Step 7 (the email), and report the error.
 
 ## Execution mode
-- **Run fully autonomously.** Do not pause for confirmation — this is an unattended scheduled run. Make reasonable choices for ambiguity and note them in the run summary. Only the write actions described below (writing output artifacts, force-pushing the `pages-live` branch) are permitted; take no other outward-facing or destructive actions.
+- **Run fully autonomously.** Do not pause for confirmation — this is an unattended scheduled run. Make reasonable choices for ambiguity and note them in the run summary. Only the write actions described below (writing output artifacts, force-pushing the `pages-live` branch, sending the Step 7 summary email) are permitted; take no other outward-facing or destructive actions.
 - Reference `~/Projects/bond-analysis-model/CLAUDE.md` for project context if needed.
 
 ## Paths
@@ -44,7 +44,7 @@ PYTHON="$HOME/Projects/bond-analysis-model/.venv/bin/python"; SSL_CERT_FILE=$("$
 - At 07:00 local, today's Treasury curve is not yet published; the client falls back to the most recent business day's curve and logs "No curve for X; using Y". That is normal — note the curve date used in the run summary.
 - If the log says "No FRED_API_KEY", the run still works on the keyless fallback; mention it in the summary so the user knows to re-enter the key via `scripts/set_fred_key.sh` (NEVER write a key into `.env` yourself, and never echo key material).
 - Success: exit 0, and both `output/results_RUN_DATE.parquet` and `output/run_meta_RUN_DATE.json` exist (run_meta is written last; its presence means the run completed).
-- If the script exits non-zero, STOP. Do not render or publish — an older report must never go out in its place.
+- If the script exits non-zero, go straight to Step 7 and then stop. Do not render or publish — an older report must never go out in its place.
 
 ## Step 2 — Render the HTML report (BLOCKING)
 ```
@@ -81,11 +81,20 @@ PYTHON="$HOME/Projects/bond-analysis-model/.venv/bin/python"; SSL_CERT_FILE=$("$
 ```
 Rebuilds `output/history/` (monthly N-PORT marks, daily FedInvest Treasury prices, daily modelled estimates including today's) and fetches only FedInvest days not yet cached. Include its three summary lines in the run summary. A FedInvest failure is report-only: the next run retries the missing days.
 
+## Step 7 — Email the summary (report-only; runs after a failure too)
+```
+PYTHON="$HOME/Projects/bond-analysis-model/.venv/bin/python"; SSL_CERT_FILE=$("$PYTHON" -m certifi 2>/dev/null) && export SSL_CERT_FILE; cd "$HOME/Projects/bond-analysis-model"; "$PYTHON" scripts/email_summary.py --run-date RUN_DATE
+```
+Sends one rich HTML email to the owner, at the address set in `.env`, built from the files this run wrote. Run it exactly once, last. If Step 1 or Step 2 failed and stopped the run, skip the other steps but still run this one: it mails the failure. The only exception is a competing run found in Step 0, which sends its own email.
+- `Email sent: …`: note it in the summary.
+- `ALERT email not sent: …`: report the reason prominently. Do not retry, do not send it any other way, and never read, print or edit the SMTP values in `.env`.
+
 ## Success criteria
 - `output/results_RUN_DATE.parquet` and `run_meta_RUN_DATE.json` exist (the accumulating snapshot corpus — the long-term point of the daily run)
 - `output/bond_analysis_RUN_DATE.html` was rendered
 - `output/history/` was rebuilt, or Step 6's failure is reported
 - `publish.py` exited 0 (deployed), or its exit 3/4/5 outcome is clearly reported
+- The summary email was sent, or Step 7's `ALERT` is reported
 - The run summary includes: curve date used, instrument count, rating mix per asset class, all ALERT lines from Steps 0/4/5, the Step 6 history summary lines, any FRED-key or equity-snapshot warnings
 
 ## Notes
