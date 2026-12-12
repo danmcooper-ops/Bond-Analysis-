@@ -1,13 +1,18 @@
 """Daily Treasury par yield curve.
 
-Source: home.treasury.gov's Atom XML feed, which needs no key and publishes
+Source: home.treasury.gov's yearly Atom XML files, which need no key and carry
 all 14 quoted tenors. Yields are par yields on the most recently auctioned
 issues, taken from NY Fed bid quotes around 3:30pm ET, so today's curve
 appears after that — a morning run gets yesterday's, which is correct and not
 an error.
 
-The feed is per calendar year, so one fetch covers a whole year and gets
-cached; only the current year is ever refetched.
+One fetch covers a whole year and gets cached; only the current year (and last
+year, in early January) is ever refetched. The new year's file may not exist
+until its first curve is published: that 404 reads as an empty year, and
+fetch_par_curve falls back to the previous one.
+
+https://home.treasury.gov/api/rates/manifest.json lists every published file;
+look there first if these paths move.
 """
 
 import os
@@ -19,6 +24,12 @@ from data.logging_setup import get_logger
 
 log = get_logger('treasury_curve')
 
+# One static file per year, updated daily.
+ARCHIVE_URL = ('https://home.treasury.gov/resource-center/data-chart-center/'
+               'interest-rates/daily-treasury-rate-archives/'
+               'par-yield-curve-rates-{year}.{ext}')
+# The older query endpoints serve the same data. Both returned 404 on
+# 2026-12-02 and -03 while the archive files stayed up, so they are fallbacks.
 XML_URL = ('https://home.treasury.gov/resource-center/data-chart-center/'
            'interest-rates/pages/xml')
 CSV_URL = ('https://home.treasury.gov/resource-center/data-chart-center/'
@@ -119,6 +130,20 @@ def _parse_csv(text):
     return out
 
 
+def _sources(year):
+    """(name, url, params, parser) for a year, in the order to try them."""
+    query = {'data': 'daily_treasury_yield_curve',
+             'field_tdr_date_value': str(year)}
+    csv_query = {'type': 'daily_treasury_yield_curve',
+                 'field_tdr_date_value': str(year), '_format': 'csv'}
+    return [
+        ('archive XML', ARCHIVE_URL.format(year=year, ext='xml'), None, _parse_xml),
+        ('archive CSV', ARCHIVE_URL.format(year=year, ext='csv'), None, _parse_csv),
+        ('query XML', XML_URL, query, _parse_xml),
+        ('query CSV', CSV_URL.format(year=year), csv_query, _parse_csv),
+    ]
+
+
 YEAR_END_GRACE_DAYS = 15
 
 
@@ -138,13 +163,16 @@ class TreasuryCurveClient:
             'data', 'cache', 'treasury')
         self.max_age_days = max_age_days
         self._memo = {}
+        # Years served from an expired cache because the fetch failed. Callers
+        # record this, so a run on an old curve says so.
+        self.stale_years = set()
 
     # -- fetching -----------------------------------------------------------
 
     def _cache_path(self, year):
         return os.path.join(self.cache_dir, f'par_curve_{year}.json')
 
-    def _load_cache(self, year):
+    def _load_cache(self, year, allow_stale=False):
         path = self._cache_path(year)
         if not os.path.exists(path):
             return None
@@ -152,7 +180,7 @@ class TreasuryCurveClient:
         # year is not closed on Jan 1: the daily run fires before that day's
         # curve is published, so the Dec 31 curve lands AFTER the year rolls.
         # Treating last year as closed from Jan 1 lost Dec 31 permanently.
-        if _year_still_open(year, date.today()):
+        if not allow_stale and _year_still_open(year, date.today()):
             age_days = (date.today() - date.fromtimestamp(
                 os.path.getmtime(path))).days
             if age_days >= self.max_age_days:
@@ -187,25 +215,36 @@ class TreasuryCurveClient:
                 self._memo[year] = cached
                 return cached
 
-        text = get(XML_URL, params={'data': 'daily_treasury_yield_curve',
-                                    'field_tdr_date_value': str(year)})
-        curves = _parse_xml(text) if text else {}
-
-        if not curves:
-            log.warning('XML feed empty for %s, trying the CSV fallback', year)
-            text = get(CSV_URL.format(year=year),
-                       params={'type': 'daily_treasury_yield_curve',
-                               'field_tdr_date_value': str(year),
-                               '_format': 'csv'})
-            curves = _parse_csv(text) if text else {}
+        curves = {}
+        for name, url, params, parse in _sources(year):
+            text = get(url, params=params)
+            curves = parse(text) if text else {}
+            if curves:
+                break
+            log.warning('Treasury %s empty for %s, trying the next source',
+                        name, year)
 
         if curves:
             self._memo[year] = curves
+            self.stale_years.discard(year)
             self._save_cache(year, curves)
             log.info('Treasury curve %s: %d business days', year, len(curves))
-        else:
-            log.error('No Treasury curve data for %s from either source', year)
-        return curves
+            return curves
+
+        # An expired cache beats no run: its dates are real, and
+        # fetch_par_curve's lookback still refuses a curve that is too old.
+        # Memoised so one run does not retry a dead site per lookup, but never
+        # re-saved: a fresh mtime would pass the old data off as current.
+        stale = self._load_cache(year, allow_stale=True)
+        if stale:
+            log.error('STALE TREASURY CURVE: the %s fetch failed, using the '
+                      'expired cache, which ends %s', year, max(stale))
+            self.stale_years.add(year)
+            self._memo[year] = stale
+            return stale
+
+        log.error('No Treasury curve data for %s from any source', year)
+        return {}
 
     # -- lookups ------------------------------------------------------------
 
