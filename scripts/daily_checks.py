@@ -108,6 +108,26 @@ def rating_alerts(mix, capped, prior_mix=None):
     return alerts
 
 
+def curve_alerts(meta, run_date):
+    """Alerts for a run priced off an old Treasury curve.
+
+    One weekday without a curve is normal (a holiday before a morning run);
+    two means the source stopped updating, whether or not the fetch failed.
+    """
+    if not meta.get('curve_date'):
+        return []
+    alerts = []
+    if meta.get('curve_from_stale_cache'):
+        alerts.append(f'Treasury curve fetch failed; the run used an expired '
+                      f'cache (curve {meta["curve_date"]})')
+    skipped = missed_weekdays([date.fromisoformat(meta['curve_date'])],
+                              date.fromisoformat(run_date))
+    if len(skipped) >= 2:
+        alerts.append(f'Treasury curve is old: {meta["curve_date"]} for a '
+                      f'{run_date} run, {len(skipped)} weekdays skipped')
+    return alerts
+
+
 def _load(stamp):
     import pandas as pd
     return pd.read_parquet(
@@ -139,6 +159,15 @@ def _meta_path(stamp):
     return os.path.join(OUTPUT_DIR, f'run_meta_{stamp}.json')
 
 
+def _load_meta(stamp):
+    import json
+    try:
+        with open(_meta_path(stamp), encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
 def check_ratings(run_date):
     rows = _load(run_date)
     mix, capped = rating_mix(rows)
@@ -152,7 +181,8 @@ def check_ratings(run_date):
         print(f'  {cls:<9} ' + '  '.join(f'{k} {100 * mix[cls][k]:5.1f}%'
                                          for k in RATINGS))
     print(f'  capped {100 * capped:.1f}%')
-    for alert in rating_alerts(mix, capped, prior_mix):
+    for alert in (curve_alerts(_load_meta(run_date), run_date)
+                  + rating_alerts(mix, capped, prior_mix)):
         print(f'ALERT {alert}')
 
 
