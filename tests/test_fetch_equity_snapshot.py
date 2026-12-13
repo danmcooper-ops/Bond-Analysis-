@@ -44,3 +44,44 @@ def test_gzip_intact_rejects_truncated(tmp_path):
     bad.write_bytes(good.read_bytes()[:-20])
     assert fes.gzip_intact(str(good))
     assert not fes.gzip_intact(str(bad))
+
+
+def test_token_prefers_the_environment_then_gh(monkeypatch):
+    class Done:
+        returncode, stdout = 0, 'from-gh\n'
+    monkeypatch.setattr(fes.subprocess, 'run', lambda *a, **k: Done)
+    monkeypatch.delenv('GH_TOKEN', raising=False)
+    monkeypatch.setenv('GITHUB_TOKEN', 'from-env')
+    assert fes.github_token() == 'from-env'
+    monkeypatch.delenv('GITHUB_TOKEN')
+    assert fes.github_token() == 'from-gh'
+
+
+def test_no_token_without_gh(monkeypatch):
+    def missing(*a, **k):
+        raise FileNotFoundError('gh')
+    monkeypatch.setattr(fes.subprocess, 'run', missing)
+    monkeypatch.delenv('GITHUB_TOKEN', raising=False)
+    monkeypatch.delenv('GH_TOKEN', raising=False)
+    assert fes.github_token() is None
+    assert 'Authorization' not in fes.api_headers('x', None)
+
+
+def test_listing_and_download_carry_the_token(monkeypatch, tmp_path):
+    seen = []
+
+    def listing(url, headers=None):
+        seen.append(headers)
+        return _tree('results_2026-09-30.json.gz')
+
+    def download(url, dest, headers=None):
+        seen.append(headers)
+        with gzip.open(dest, 'wt', encoding='utf-8') as fh:
+            fh.write('{}')
+        return dest
+
+    monkeypatch.setattr(fes, 'github_token', lambda: 'tok')
+    monkeypatch.setattr(fes, 'get_json', listing)
+    monkeypatch.setattr(fes, 'download_atomic', download)
+    assert fes.main(['--as-of', '2026-09-30', '--dir', str(tmp_path)]) == 0
+    assert [h['Authorization'] for h in seen] == ['Bearer tok', 'Bearer tok']
