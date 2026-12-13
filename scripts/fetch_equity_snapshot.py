@@ -10,13 +10,16 @@ N-PORT mark and baked into `output/universe_<quarter>.parquet`; the daily
 `analyze_bonds.py` never opens a snapshot. So run this before building a new
 quarter, with `--as-of` at that quarter's newest mark date.
 
-That pipeline now runs in the cloud and archives each night to the public
+That pipeline archives each night to the
 `data/snapshots` branch of stock-analysis-model, so the local copy the bond
 model used to share stopped advancing on 2026-09-14 and nothing said so: a
 build for 2026q3 marks would have read fundamentals two weeks short of its
-mark date. This pulls the archived `.gz` straight from GitHub (no credentials,
-~13-18 MB), which is also what lets the bond model live on a machine with no
+mark date. This pulls the archived `.gz` straight from GitHub (~13-18 MB), which is also what lets the bond model live on a machine with no
 stock-model checkout at all.
+
+The stock repo can be private, so requests carry a GitHub token when there is
+one: $GITHUB_TOKEN, $GH_TOKEN, or the `gh` CLI's login. Without one they go out
+anonymously, which works only while the repo is public.
 
 The `.gz` form stores `edgar_history` as `{"$blob": ...}` references; nothing
 here reads that key, so the `blobs/` directory is not needed.
@@ -31,6 +34,7 @@ import glob
 import gzip
 import os
 import re
+import subprocess
 import sys
 import zlib
 from datetime import date, datetime
@@ -42,14 +46,35 @@ from data.http import download_atomic, get_json  # noqa: E402
 REPO = 'danmcooper-ops/stock-analysis-model'
 BRANCH = 'data/snapshots'
 TREE_URL = f'https://api.github.com/repos/{REPO}/git/trees/{BRANCH}'
-RAW_URL = f'https://raw.githubusercontent.com/{REPO}/{BRANCH}/{{name}}'
+# The contents API with the raw media type: files up to 100 MB, private or not.
+FILE_URL = f'https://api.github.com/repos/{REPO}/contents/{{name}}?ref={BRANCH}'
 NAME_RE = re.compile(r'^results_(\d{4}-\d{2}-\d{2})\.json\.gz$')
 STALE_DAYS = 5
 
 
-def published(as_of):
+def github_token():
+    """A token from the environment or the gh CLI's login, or None."""
+    for var in ('GITHUB_TOKEN', 'GH_TOKEN'):
+        if os.environ.get(var):
+            return os.environ[var]
+    try:
+        out = subprocess.run(['gh', 'auth', 'token', '--hostname', 'github.com'],
+                             capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
+def api_headers(accept, token):
+    headers = {'Accept': accept}
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    return headers
+
+
+def published(as_of, token=None):
     """[(date, name, size)] on the branch at or before as_of, oldest first."""
-    tree = get_json(TREE_URL, headers={'Accept': 'application/vnd.github+json'})
+    tree = get_json(TREE_URL, headers=api_headers('application/vnd.github+json', token))
     if not tree or 'tree' not in tree:
         return None
     out = []
@@ -104,9 +129,11 @@ def main(argv=None):
               'will be off')
         return 1
 
-    found = published(args.as_of)
+    token = github_token()
+    found = published(args.as_of, token)
     if not found:
-        print(f'ALERT could not list {BRANCH} on {REPO}')
+        hint = '' if token else ' (no GitHub login: run `gh auth login` or set GITHUB_TOKEN)'
+        print(f'ALERT could not list {BRANCH} on {REPO}{hint}')
         return 1
     day, name, size = found[-1]
 
@@ -116,7 +143,8 @@ def main(argv=None):
                                  and os.path.getsize(dest) == size):
         print(f'Equity snapshot {day} already present')
     else:
-        if download_atomic(RAW_URL.format(name=name), dest) is None:
+        if download_atomic(FILE_URL.format(name=name), dest,
+                           headers=api_headers('application/vnd.github.raw', token)) is None:
             print(f'ALERT download of {name} failed')
             return 1
         if not gzip_intact(dest):
