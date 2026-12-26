@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LIVE on the Mac mini since 2026-12-28: the daily bond analysis runs from
+  launchd, not the Claude app (the app task daily-bond-analysis is disabled;
+  never have both on, or two pipelines would race and both publish).
+  Weekdays 17:00. launchd_run.py runs SKILL.md's steps 0-7 itself, with the
+  same BLOCKING rules, and always ends with email_summary.py.
+  Started through the repo's Python: launchd-started /bin/bash cannot read the
+  external LaCie drive. Install:
+    cp scheduled-tasks/daily-bond-analysis/com.stockmodel.bond.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockmodel.bond.plist
+-->
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>Label</key>
+	<string>com.stockmodel.bond</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Volumes/LaCie/Projects/bond-analysis-model/.venv/bin/python</string>
+		<string>/Volumes/LaCie/Projects/bond-analysis-model/scheduled-tasks/daily-bond-analysis/launchd_run.py</string>
+	</array>
+	<key>StandardErrorPath</key>
+	<string>/Users/dmcooper/Library/Logs/StockModel/bond_launchd.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/dmcooper/Library/Logs/StockModel/bond_launchd.log</string>
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict>
+			<key>Hour</key>
+			<integer>17</integer>
+			<key>Minute</key>
+			<integer>0</integer>
+			<key>Weekday</key>
+			<integer>1</integer>
+		</dict>
+		<dict>
+			<key>Hour</key>
+			<integer>17</integer>
+			<key>Minute</key>
+			<integer>0</integer>
+			<key>Weekday</key>
+			<integer>2</integer>
+		</dict>
+		<dict>
+			<key>Hour</key>
+			<integer>17</integer>
+			<key>Minute</key>
+			<integer>0</integer>
+			<key>Weekday</key>
+			<integer>3</integer>
+		</dict>
+		<dict>
+			<key>Hour</key>
+			<integer>17</integer>
+			<key>Minute</key>
+			<integer>0</integer>
+			<key>Weekday</key>
+			<integer>4</integer>
+		</dict>
+		<dict>
+			<key>Hour</key>
+			<integer>17</integer>
+			<key>Minute</key>
+			<integer>0</integer>
+			<key>Weekday</key>
+			<integer>5</integer>
+		</dict>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Volumes/LaCie/Projects/bond-analysis-model</string>
+</dict>
+</plist>
