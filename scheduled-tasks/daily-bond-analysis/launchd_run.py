@@ -109,6 +109,22 @@ def competing_runs(ps_text):
 
 
 def main():
+    try:
+        return _main()
+    except Exception:  # noqa: BLE001 - a crash must still end in an email
+        import traceback
+        print(traceback.format_exc(), flush=True)
+        # email_summary.py reports from the files the run wrote: with no
+        # run_meta for today it mails a FAILED notice.
+        run_date = date.today().isoformat()
+        args = ["scripts/email_summary.py", "--run-date", run_date]
+        if os.environ.get("BOND_DRY") == "1":
+            args += ["--preview", os.path.join(OUT, f"email_preview_{run_date}.html")]
+        subprocess.call([PY, *args], cwd=REPO)
+        return 1
+
+
+def _main():
     dry = os.environ.get("BOND_DRY") == "1"
     run_date = date.today().isoformat()
     log(f"bond daily run, RUN_DATE {run_date}{' (DRY: no publish, email previewed)' if dry else ''}")

@@ -63,3 +63,12 @@ def test_competing_runs_only_counts_python_running_the_script():
 """
     hits = lr.competing_runs(ps)
     assert [h.split()[0] for h in hits] == ["101", "103"]
+
+
+def test_crash_still_runs_the_email(monkeypatch):
+    calls = []
+    monkeypatch.setattr(lr, "_main", lambda: 1 / 0)
+    monkeypatch.setattr(lr.subprocess, "call", lambda args, cwd=None: calls.append(args) or 0)
+    monkeypatch.delenv("BOND_DRY", raising=False)
+    assert lr.main() == 1
+    assert calls[0][1] == "scripts/email_summary.py" and "--preview" not in calls[0]
