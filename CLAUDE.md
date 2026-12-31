@@ -48,6 +48,7 @@ same convention as the equity model.
 | Source | Gives us | Cadence / lag |
 |---|---|---|
 | **SEC Form N-PORT Data Sets** (DERA bulk quarterly TSV) | per-CUSIP marks from every registered fund's holdings, plus coupon, maturity, default/arrears/PIK flags | monthly period-end, ~60-day lag |
+| **SEC EDGAR, single NPORT-P filings** (`ingest_edgar_nport.py`; opt-in, see below) | the same marks before the bundle carries them | each filing as it lands, ~60 days after its month-end |
 | **home.treasury.gov** par yield curve archive files, one per year (older query endpoints as fallback) | full-tenor daily par curve | daily, T+1, no key |
 | **FRED** | `DGS*` constant-maturity yields; ICE BofA OAS by rating bucket; IG maturity slices for the spread term structure | daily, free key (keyless `fredgraph.csv` fallback) |
 | **TreasuryDirect** | exact coupon/maturity per Treasury CUSIP | weekly refresh, no key |
@@ -291,3 +292,30 @@ wrong date: it postdates every mark and is never read.
 `calibrate_credit --apply` refuses cutpoints whose buckets do not widen in
 spread; if it refuses, investigate the scorecard rather than forcing it.
 `ingest_nport.py` prunes older ZIPs whose marks already exist.
+
+## N-PORT straight from EDGAR
+
+The bundle appears once a quarter, so its newest mark is 100-190 days old. The
+filings inside it are public about 60 days after each month-end:
+
+```bash
+python scripts/ingest_edgar_nport.py                   # filings since the newest bundle, then marks
+python scripts/ingest_edgar_nport.py --verify 2026q3   # re-read bundle filings from EDGAR, compare
+python scripts/analyze_bonds.py --marks edgar          # price a run with them
+```
+
+**Opt-in: the nightly run does not use it.** Without `--marks edgar` every
+script reads the bundle as before. `run_meta` records `marks_source`.
+
+- **One set of rules.** Filing XML is mapped onto the bundle's columns and goes
+  through the same filters (`holding_from_row`) and consensus. Change a filter
+  there, never in one route.
+- **A newer month needs `MIN_FUNDS_FOR_BUY` funds** before it replaces an older
+  mark, or as many as the mark it replaces (`supported_marks`): each month
+  starts with one or two funds. No bond gets an older mark than the bundle gives.
+- **October 30 and 31 are one month-end** (`month_end`); the bundle route still
+  keeps them apart.
+- **It still needs the bundle's ingest.** Marks merge onto the newest bundle,
+  and new bonds enter only when `build_universe.py` runs on a quarter.
+- The first load after a bundle covers up to a quarter of filings (~12,000) at
+  SEC's rate limit; later runs fetch only new ones. Needs `SEC_USER_AGENT`.

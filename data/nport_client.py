@@ -194,6 +194,68 @@ def implied_price(balance, currency_value, exchange_rate=None,
     return price
 
 
+def holding_from_row(row, report_date, issuer_types=TARGET_ISSUER_TYPES,
+                     min_balance=1000.0, usd_only=True):
+    """(holding, None) for a usable debt holding, else (None, why not).
+
+    The one set of filters for both routes into the model: the quarterly
+    bundle here and single EDGAR filings (data/edgar_nport_client.py), which
+    are mapped onto the bundle's column names first. A second copy would let
+    the two sources drift into pricing the same bond differently.
+    """
+    if row.get('ASSET_CAT') not in DEBT_ASSET_CATS:
+        return None, 'not_debt'
+    cusip = (row.get('ISSUER_CUSIP') or '').strip().upper()
+    if not is_valid_cusip(cusip):
+        return None, 'no_cusip'
+    if row.get('UNIT') != UNIT_PRINCIPAL:
+        return None, 'not_principal'
+    currency = (row.get('CURRENCY_CODE') or 'USD').strip().upper()
+    if usd_only and currency != 'USD':
+        return None, 'non_usd'
+    if issuer_types and row.get('ISSUER_TYPE') not in issuer_types:
+        return None, 'wrong_issuer'
+    balance = _number(row.get('BALANCE'))
+    if balance is None or balance < min_balance:
+        return None, 'tiny'
+    price = implied_price(balance, row.get('CURRENCY_VALUE'),
+                          row.get('EXCHANGE_RATE'), currency)
+    if price is None:
+        return None, 'bad_price'
+    if report_date is None:
+        return None, 'no_submission'
+    return {
+        'holding_id': row['HOLDING_ID'],
+        'accession': row['ACCESSION_NUMBER'],
+        'report_date': report_date,
+        'cusip': cusip,
+        'issuer_name': (row.get('ISSUER_NAME') or '').strip(),
+        'title_of_issue': (row.get('ISSUER_TITLE') or '').strip(),
+        'balance': balance,
+        'value_usd': _number(row.get('CURRENCY_VALUE')),
+        'implied_price': price,
+        'pct_of_nav': _number(row.get('PERCENTAGE')),
+        'payoff_profile': (row.get('PAYOFF_PROFILE') or '').strip(),
+        'issuer_type': row.get('ISSUER_TYPE'),
+        'fair_value_level': _number(row.get('FAIR_VALUE_LEVEL')),
+        'currency': currency,
+    }, None
+
+
+def debt_terms(row, parse_date):
+    """Security terms from a DEBT_SECURITY-shaped row."""
+    return {
+        'maturity_date': parse_date(row.get('MATURITY_DATE')),
+        'coupon_type': (row.get('COUPON_TYPE') or '').strip() or None,
+        'annualized_rate': _number(row.get('ANNUALIZED_RATE')),
+        'is_default': parse_yn(row.get('IS_DEFAULT')),
+        'in_arrears': parse_yn(row.get('ARE_ANY_INTEREST_PAYMENT')),
+        'is_paid_kind': parse_yn(row.get('IS_ANY_PORTION_INTEREST_PAID')),
+        'is_convertible': (parse_yn(row.get('IS_CONVTIBLE_MANDATORY'))
+                           or parse_yn(row.get('IS_CONVTIBLE_CONTINGENT'))),
+    }
+
+
 class NPORTClient:
     """Downloads and streams the quarterly N-PORT data sets."""
 
@@ -331,53 +393,13 @@ class NPORTClient:
                            'bad_price': 0, 'no_submission': 0, 'wrong_issuer': 0}
         for row in self.iter_table(quarter, HOLDINGS_TABLE):
             stats['rows'] += 1
-            if row.get('ASSET_CAT') not in DEBT_ASSET_CATS:
-                stats['not_debt'] += 1
+            entry, reason = holding_from_row(
+                row, submissions.get(row.get('ACCESSION_NUMBER')),
+                issuer_types, min_balance, usd_only)
+            if entry is None:
+                stats[reason] += 1
                 continue
-            cusip = (row.get('ISSUER_CUSIP') or '').strip().upper()
-            if not is_valid_cusip(cusip):
-                stats['no_cusip'] += 1
-                continue
-            if row.get('UNIT') != UNIT_PRINCIPAL:
-                stats['not_principal'] += 1
-                continue
-            currency = (row.get('CURRENCY_CODE') or 'USD').strip().upper()
-            if usd_only and currency != 'USD':
-                stats['non_usd'] += 1
-                continue
-            if issuer_types and row.get('ISSUER_TYPE') not in issuer_types:
-                stats['wrong_issuer'] += 1
-                continue
-            balance = _number(row.get('BALANCE'))
-            if balance is None or balance < min_balance:
-                stats['tiny'] += 1
-                continue
-            price = implied_price(balance, row.get('CURRENCY_VALUE'),
-                                  row.get('EXCHANGE_RATE'), currency)
-            if price is None:
-                stats['bad_price'] += 1
-                continue
-            report_date = submissions.get(row.get('ACCESSION_NUMBER'))
-            if report_date is None:
-                stats['no_submission'] += 1
-                continue
-
-            kept[row['HOLDING_ID']] = {
-                'holding_id': row['HOLDING_ID'],
-                'accession': row['ACCESSION_NUMBER'],
-                'report_date': report_date,
-                'cusip': cusip,
-                'issuer_name': (row.get('ISSUER_NAME') or '').strip(),
-                'title_of_issue': (row.get('ISSUER_TITLE') or '').strip(),
-                'balance': balance,
-                'value_usd': _number(row.get('CURRENCY_VALUE')),
-                'implied_price': price,
-                'pct_of_nav': _number(row.get('PERCENTAGE')),
-                'payoff_profile': (row.get('PAYOFF_PROFILE') or '').strip(),
-                'issuer_type': row.get('ISSUER_TYPE'),
-                'fair_value_level': _number(row.get('FAIR_VALUE_LEVEL')),
-                'currency': currency,
-            }
+            kept[entry['holding_id']] = entry
 
         log.info('%s: %d debt holdings kept from %d rows (%s)', quarter,
                  len(kept), stats['rows'],
@@ -400,16 +422,7 @@ class NPORTClient:
             if entry is None:
                 continue
             matched += 1
-            entry.update({
-                'maturity_date': parse_sec_date(row.get('MATURITY_DATE')),
-                'coupon_type': (row.get('COUPON_TYPE') or '').strip() or None,
-                'annualized_rate': _number(row.get('ANNUALIZED_RATE')),
-                'is_default': parse_yn(row.get('IS_DEFAULT')),
-                'in_arrears': parse_yn(row.get('ARE_ANY_INTEREST_PAYMENT')),
-                'is_paid_kind': parse_yn(row.get('IS_ANY_PORTION_INTEREST_PAID')),
-                'is_convertible': (parse_yn(row.get('IS_CONVTIBLE_MANDATORY'))
-                                   or parse_yn(row.get('IS_CONVTIBLE_CONTINGENT'))),
-            })
+            entry.update(debt_terms(row, parse_sec_date))
         log.info('%s: debt terms attached to %d of %d holdings',
                  quarter, matched, len(kept))
 

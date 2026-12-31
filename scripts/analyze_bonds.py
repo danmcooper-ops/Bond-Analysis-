@@ -171,13 +171,22 @@ def attach_nport_marks(rows, as_of, quarter=None):
             return 0, None
         quarter = available[-1]
 
-    path = os.path.join(client.cache_dir, f'{quarter}_marks.parquet')
-    if not os.path.exists(path):
-        log.warning('N-PORT marks not found: %s', path)
-        return 0, None
+    if quarter == 'edgar':
+        from data.edgar_nport_client import EdgarNPORTClient
+        marks = EdgarNPORTClient().load_marks()
+        if marks is None:
+            # Asked for by name: falling back to older prices without saying
+            # so would pass a quarter-old run off as a fresh one.
+            raise SystemExit('[fatal] no EDGAR marks — run '
+                             'scripts/ingest_edgar_nport.py first')
+    else:
+        path = os.path.join(client.cache_dir, f'{quarter}_marks.parquet')
+        if not os.path.exists(path):
+            log.warning('N-PORT marks not found: %s', path)
+            return 0, None
 
-    import pandas as pd
-    marks = latest_marks(pd.read_parquet(path).to_dict('records'))
+        import pandas as pd
+        marks = latest_marks(pd.read_parquet(path).to_dict('records'))
     by_cusip = {m['cusip']: m for m in marks}
     log.info('N-PORT %s: %d CUSIPs with marks', quarter, len(by_cusip))
 
@@ -797,6 +806,7 @@ def write_snapshot(rows, ctx, settle, as_json=False, params=None):
         'front_end_yield': ctx['front_end_yield'],
         'regime': {k: (v.isoformat() if isinstance(v, date) else v)
                    for k, v in (ctx['regime'] or {}).items()},
+        'marks_source': ctx.get('marks_source'),
         'bucket_oas': ctx['bucket_oas'],
         'term_points': ctx['term_points'],
         'fred_history_source': ctx['fred_source'],
@@ -867,7 +877,8 @@ def main():
     ap.add_argument('--no-write', action='store_true')
     ap.add_argument('--marks', default=None, metavar='QUARTER',
                     help='attach N-PORT consensus marks from this quarter '
-                         '(default: the newest ingested)')
+                         '(default: the newest ingested), or "edgar" for '
+                         'those built by scripts/ingest_edgar_nport.py')
     ap.add_argument('--no-marks', action='store_true',
                     help='ignore N-PORT marks; price everything off the curve')
     args = ap.parse_args()
@@ -894,6 +905,10 @@ def main():
     log.info('  %d reference rows', len(raw))
 
     ctx['data_vintage'] = None
+    # Which N-PORT route priced this run: a quarter, 'edgar', or the newest
+    # ingested bundle.
+    ctx['marks_source'] = (None if args.no_marks
+                           else args.marks or 'newest_bundle')
     if not args.no_marks:
         _, ctx['data_vintage'] = attach_nport_marks(raw, settle,
                                                     quarter=args.marks)

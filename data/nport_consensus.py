@@ -378,3 +378,42 @@ def latest_marks(marks):
         if prior is None or row['report_date'] > prior['report_date']:
             best[row['cusip']] = row
     return list(best.values())
+
+
+def merge_months(*sources):
+    """One mark per (CUSIP, calendar month) from several lists of marks.
+
+    A month is split between sources when a fund files late: the bundle holds
+    July from hundreds of funds and a filing made in October adds one more.
+    The version with the most funds behind it wins; on a tie, the earlier
+    argument does.
+    """
+    best = {}
+    for marks in sources:
+        for row in marks:
+            when = _as_date(row['report_date'])
+            key = (row['cusip'], when.year, when.month)
+            if key not in best or row['n_funds'] > best[key]['n_funds']:
+                best[key] = row
+    return list(best.values())
+
+
+def supported_marks(marks, min_funds, horizon):
+    """The mark to price each CUSIP with, from marks running past *horizon*.
+
+    Up to *horizon*, the newest date in the bundle, it is the newest mark: what
+    the bundle alone gives, so no bond ends up with an older price than before.
+    A later mark replaces it only with *min_funds* funds behind it, or at least
+    as many as the mark it replaces. Filings for a month arrive over weeks, so
+    each month starts with one or two funds, and latest_marks would drop a
+    13-fund July price for a single fund's October one.
+    """
+    chosen = {m['cusip']: m for m in
+              latest_marks([m for m in marks if m['report_date'] <= horizon])}
+    for row in sorted((m for m in marks if m['report_date'] > horizon),
+                      key=lambda m: m['report_date']):
+        prior = chosen.get(row['cusip'])
+        if (prior is None or row['n_funds'] >= min_funds
+                or row['n_funds'] >= prior['n_funds']):
+            chosen[row['cusip']] = row
+    return list(chosen.values())
